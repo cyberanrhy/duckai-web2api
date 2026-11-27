@@ -41,6 +41,11 @@ FRIENDLY_ERRORS = {
                         "is stale - reloading the page and re-capturing it.", 502),
     "ERR_TIMEOUT": ("Duck.ai did not answer in time.", 504),
     "ERR_EMPTY": ("Duck.ai returned an empty answer.", 502),
+    "ERR_MODEL_RESTRICTED": ("This model is only available with a signed-in DuckDuckGo account. "
+                             "Use gpt-6-luna, gpt-5.4-mini, claude-haiku-5-5, mistral-small-2603 "
+                             "or tinfoil/gemma4-31b instead.", 404),
+    "ERR_MODEL_UNAVAILABLE": ("Duck.ai refused this model even after a page reload. "
+                              "Try another model from /v1/models.", 502),
     "JS_EXCEPTION": ("The duck.ai page lost its session. Reloading it and retrying.", 502),
     "ERR_BROWSER": ("The automation browser window was closed. Restarting it.", 502),
 }
@@ -334,6 +339,7 @@ class DuckBrowser:
         self._public_key: dict | None = None
         self._captured_headers: dict = {}
         self._warm_text = "ok"
+        self.restricted_models: set[str] = set()
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
@@ -623,6 +629,14 @@ class DuckBrowser:
             detail = error.get("message")
             if detail:
                 self.log.warning("duck.ai answered %s: %s", code, detail)
+            if code == "ERR_MODEL_RESTRICTED":
+                self.restricted_models.add(model)
+                self.log.warning("model %s needs a signed-in DuckDuckGo account", model)
+            elif code == "ERR_BAD_REQUEST":
+                # the page was already reloaded once above, so the model itself is the problem
+                self.restricted_models.add(model)
+                self.log.warning("model %s keeps failing, marking it unavailable", model)
+                code = "ERR_MODEL_UNAVAILABLE"
             # Keep the client-facing text friendly; the raw body stays in the log.
             raise DuckError(code, None if code in FRIENDLY_ERRORS else detail)
 

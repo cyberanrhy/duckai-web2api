@@ -141,6 +141,21 @@ Common OpenAI names are mapped automatically:
 
 Aliases live in `duckai_web2api/models.py`.
 
+### Which models actually answer
+
+Duck.ai lists ten models, but several of them are premium and answer
+`404 ERR_MODEL_RESTRICTED` without a signed-in DuckDuckGo account. On a clean
+anonymous session these work:
+
+`gpt-6-luna`, `gpt-5.4-mini`, `claude-haiku-5-5`, `mistral-small-2603`, `tinfoil/gemma4-31b`
+
+These are usually restricted: `gpt-5.6-terra`, `gpt-5.6-sol`, `claude-sonnet-5-5`,
+`claude-opus-5-5`.
+
+The proxy learns this at runtime: a model that returns `ERR_MODEL_RESTRICTED` is
+marked `"restricted": true` in `/v1/models`, the web UI greys it out and
+automatically retries the question with the next available model.
+
 ## Notes and limitations
 
 - **The browser must be headful.** `headless: true` gets `418 ERR_BN_LIMIT`; keep
@@ -160,6 +175,8 @@ duck.ai error codes are passed through as `error.code`:
 | `ERR_BN_LIMIT` | IP flagged as bot network, or the browser is headless. Use a residential/clean egress, `headless: false`. |
 | `ERR_CHALLENGE` | anti-bot challenge rejected. The page reloads and retries once automatically; usually a datacenter IP. |
 | `ERR_BAD_REQUEST` | signing key went stale. The page reloads, re-captures the key and retries once. |
+| `ERR_MODEL_RESTRICTED` | that model needs a signed-in DuckDuckGo account; pick another one |
+| `ERR_MODEL_UNAVAILABLE` | duck.ai refuses this model even after a page reload; pick another one |
 | `ERR_COUNTRY_NOT_SUPPORTED` | region block; use a proxy in a supported country |
 | `ERR_TIMEOUT` | no answer within `request_timeout` |
 

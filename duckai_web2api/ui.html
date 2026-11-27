@@ -68,16 +68,77 @@ async function loadModels() {
   try {
     const r = await fetch('/v1/models');
     const data = await r.json();
+    const list = data.data || [];
+    const prev = modelSel.value;
     modelSel.innerHTML = '';
-    for (const m of data.data || []) {
+    for (const m of list) {
       const o = document.createElement('option');
       o.value = m.id;
       o.textContent = (m.name && m.name !== m.id) ? `${m.name} — ${m.id}` : m.id;
+      if (m.restricted) { o.textContent += ' (нужен вход)'; o.disabled = true; }
       modelSel.appendChild(o);
     }
-    statusEl.textContent = `ready · ${(data.data || []).length} models`;
+    // keep the user's choice, otherwise pick the first model that actually works
+    const usable = list.filter(m => !m.restricted);
+    if (prev && usable.some(m => m.id === prev)) modelSel.value = prev;
+    else if (usable.length) modelSel.value = usable[0].id;
+    statusEl.textContent = `ready · ${usable.length}/${list.length} models`;
   } catch (e) {
     statusEl.textContent = 'offline';
+  }
+}
+
+function markUnusable(id) {
+  const opt = [...modelSel.options].find(o => o.value === id);
+  if (opt && !opt.disabled) { opt.disabled = true; opt.textContent += ' (недоступна)'; }
+}
+
+function nextUsable(afterId) {
+  const usable = [...modelSel.options].filter(o => !o.disabled);
+  const i = usable.findIndex(o => o.value === afterId);
+  const next = i >= 0 ? usable[i + 1] : usable[0];
+  return next ? next.value : null;
+}
+
+async function streamChat(model, onDelta) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (keyEl.value) headers.Authorization = 'Bearer ' + keyEl.value;
+  const resp = await fetch('/v1/chat/completions', {
+    method: 'POST', headers,
+    body: JSON.stringify({ model, messages: history, stream: true })
+  });
+  if (!resp.ok) {
+    let msg = 'HTTP ' + resp.status, code = 'HTTP_' + resp.status;
+    try {
+      const j = await resp.json();
+      if (j.error) { msg = j.error.message || msg; code = j.error.code || code; }
+    } catch {}
+    const e = new Error(msg); e.code = code; throw e;
+  }
+  const reader = resp.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const block = buf.slice(0, i); buf = buf.slice(i + 2);
+      for (const line of block.split('\n')) {
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (payload === '[DONE]') continue;
+        let evt; try { evt = JSON.parse(payload); } catch { continue; }
+        if (evt.error) {
+          const e = new Error(evt.error.message);
+          e.code = evt.error.code;
+          throw e;
+        }
+        const delta = evt.choices && evt.choices[0] && evt.choices[0].delta;
+        if (delta && delta.content) onDelta(delta.content);
+      }
+    }
   }
 }
 
@@ -95,38 +156,34 @@ document.getElementById('form').onsubmit = async (ev) => {
   bubble('user', 'you').textContent = text;
   history.push({ role: 'user', content: text });
 
-  const out = bubble('assistant', modelSel.value);
+  let model = modelSel.value;
+  const out = bubble('assistant', model);
+  const meta = out.parentElement.firstChild;
   let acc = '';
+  let switches = 0;
   try {
-    const headers = { 'Content-Type': 'application/json' };
-    if (keyEl.value) headers.Authorization = 'Bearer ' + keyEl.value;
-    const resp = await fetch('/v1/chat/completions', {
-      method: 'POST', headers,
-      body: JSON.stringify({ model: modelSel.value, messages: history, stream: true })
-    });
-    if (!resp.ok && !resp.body) throw new Error('HTTP ' + resp.status);
-    const reader = resp.body.getReader();
-    const dec = new TextDecoder();
-    let buf = '';
     while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let i;
-      while ((i = buf.indexOf('\n\n')) >= 0) {
-        const block = buf.slice(0, i); buf = buf.slice(i + 2);
-        for (const line of block.split('\n')) {
-          if (!line.startsWith('data:')) continue;
-          const payload = line.slice(5).trim();
-          if (payload === '[DONE]') continue;
-          let evt; try { evt = JSON.parse(payload); } catch { continue; }
-          if (evt.error) { out.parentElement.className = 'msg err'; out.textContent = evt.error.message; }
-          const delta = evt.choices && evt.choices[0] && evt.choices[0].delta;
-          if (delta && delta.content) { acc += delta.content; out.textContent = acc; log.scrollTop = log.scrollHeight; }
-        }
+      acc = '';
+      out.parentElement.className = 'msg assistant';
+      out.textContent = '';
+      if (meta) meta.textContent = model;
+      try {
+        await streamChat(model, (t) => {
+          acc += t;
+          out.textContent = acc;
+          log.scrollTop = log.scrollHeight;
+        });
+        break;
+      } catch (e) {
+        const unusable = e.code === 'ERR_MODEL_RESTRICTED' || e.code === 'ERR_MODEL_UNAVAILABLE';
+        const next = unusable ? nextUsable(model) : null;
+        if (next && switches < 3) { markUnusable(model); model = next; switches++; continue; }
+        throw e;
       }
     }
+    modelSel.value = model;
     if (acc) history.push({ role: 'assistant', content: acc });
+    else { out.parentElement.className = 'msg err'; out.textContent = 'Пустой ответ'; }
   } catch (e) {
     out.parentElement.className = 'msg err';
     out.textContent = 'Ошибка: ' + e.message;

@@ -70,6 +70,7 @@ class DuckApi:
 
     async def list_models(self, request: web.Request) -> web.Response:
         models = await self.browser.models() or STATIC_MODELS
+        restricted = getattr(self.browser, "restricted_models", set())
         return web.json_response({
             "object": "list",
             "data": [{
@@ -78,6 +79,7 @@ class DuckApi:
                 "created": 0,
                 "owned_by": m.get("provider", "duckduckgo"),
                 "name": m.get("name", m["id"]),
+                "restricted": m["id"] in restricted,
             } for m in models],
         })
 
