@@ -1,0 +1,12 @@
+{
+  "host": "127.0.0.1",
+  "port": 8788,
+  "api_key": "",
+  "proxy": "http://127.0.0.1:10809",
+  "headless": false,
+  "browser_channel": "msedge",
+  "default_model": "gpt-4o-mini",
+  "request_timeout": 180,
+  "cookies_file": "",
+  "models_refresh_seconds": 1800
+}

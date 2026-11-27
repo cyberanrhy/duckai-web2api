@@ -1,0 +1,204 @@
+# duckai-web2api
+
+OpenAI-compatible API in front of **Duck.ai** chat, driven by a real browser.
+
+Duck.ai has no public API and protects `/duckchat/v1/chat` with several layers:
+
+1. a JavaScript anti-bot challenge (`x-vqd-hash-1`) that needs a real DOM,
+2. a fingerprint check — plain headless Chromium is answered with
+   `418 ERR_BN_LIMIT`/`ERR_CHALLENGE`,
+3. a `durableStream.publicKey` that must be a key **the site itself generated**;
+   a freshly generated RSA key is rejected with `400 ERR_BAD_REQUEST`,
+4. and it refuses a second chat request while the app's own stream is still open.
+
+This project does not re-implement any of that. It keeps one real browser page on
+`duck.ai/chat`, lets the web app create its own key pair, captures that key from the
+app's own request, and then performs the same `fetch` calls the app does — with a
+freshly solved challenge each time.
+
+```
+OpenAI client ──► /v1/chat/completions ──► browser page on duck.ai ──► duck.ai
+```
+
+No cookies are involved: duck.ai sets none at all.
+
+## Features
+
+- `POST /v1/chat/completions` — streaming (SSE) and non-streaming
+- `POST /v1/completions` — legacy text completion shim
+- `GET /v1/models` — live list from duck.ai with a static fallback
+- OpenAI → Duck.ai model aliasing (`gpt-4o-mini`, `claude-3-5-sonnet`, ...)
+- Optional bearer-token auth, optional HTTP proxy
+- Built-in web chat UI at `/`
+- Survives challenge changes: if duck.ai changes the challenge, only the page does the work
+
+## Requirements
+
+- Python 3.10+
+- Node is **not** required
+- A Chromium-based browser. Windows: Microsoft Edge is reused via `browser_channel: "msedge"`;
+  otherwise run `playwright install chromium`
+- A network path to `duck.ai` (blocked countries need a proxy, see `proxy`)
+
+## Install
+
+```bash
+git clone https://github.com/cyberanrhy/duckai-web2api
+cd duckai-web2api
+python -m pip install -r requirements.txt
+copy config.json.example config.json   # Windows
+# cp config.json.example config.json   # Linux/macOS
+```
+
+## Run
+
+```bash
+python run.py
+# → http://127.0.0.1:8788  (UI)
+# → http://127.0.0.1:8788/v1 (OpenAI API)
+```
+
+Useful flags:
+
+```bash
+python run.py --port 9000 --proxy http://127.0.0.1:10809 --log-level DEBUG
+```
+
+## Configuration
+
+`config.json` (git-ignored, start from `config.json.example`):
+
+| key | default | meaning |
+| --- | --- | --- |
+| `host` | `127.0.0.1` | listen address |
+| `port` | `8788` | listen port |
+| `api_key` | `""` | if set, `Authorization: Bearer <key>` is required for `/v1/*` |
+| `proxy` | `""` | HTTP proxy used **by the browser**, e.g. `http://127.0.0.1:10809` |
+| `headless` | `false` | must stay `false`: duck.ai rejects headless browsers |
+| `browser_channel` | `msedge` | browser channel: `msedge`, `chrome`, `chromium` |
+| `default_model` | `gpt-4o-mini` | fallback when the client sends an unknown model |
+| `request_timeout` | `180` | seconds to wait for one answer |
+| `cookies_file` | `""` | optional Netscape `cookies.txt`; duck.ai needs none |
+| `models_refresh_seconds` | `1800` | model list cache TTL |
+
+Environment overrides: `DUCKAI_HOST`, `DUCKAI_PORT`, `DUCKAI_API_KEY`,
+`DUCKAI_PROXY`, `DUCKAI_COOKIES`, `DUCKAI_HEADLESS`, `DUCKAI_CONFIG`.
+
+## Usage
+
+### curl
+
+```bash
+curl http://127.0.0.1:8788/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Explain QUIC in two sentences"}]}'
+```
+
+### OpenAI Python SDK
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8788/v1", api_key="not-needed")
+print(client.chat.completions.create(
+    model="claude-3-5-sonnet",
+    messages=[{"role": "user", "content": "Write a haiku about proxies"}],
+).choices[0].message.content)
+```
+
+### Streaming
+
+```bash
+curl -N http://127.0.0.1:8788/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gpt-4o-mini","stream":true,"messages":[{"role":"user","content":"count to 5"}]}'
+```
+
+## Endpoints
+
+| method | path | notes |
+| --- | --- | --- |
+| GET | `/` | web chat UI |
+| GET | `/health` | `{"status":"ok","ready":true}` |
+| GET | `/v1/models` | OpenAI model list |
+| POST | `/v1/chat/completions` | `stream` supported |
+| POST | `/v1/completions` | legacy shim |
+
+## Model aliases
+
+Duck.ai model ids are used as-is (`gpt-6-luna`, `claude-sonnet-5-5`, ...).
+Common OpenAI names are mapped automatically:
+
+| you send | duck.ai id |
+| --- | --- |
+| `gpt-4o-mini`, `gpt-3.5-turbo`, `o3-mini` | `gpt-5.4-mini` |
+| `gpt-4o`, `gpt-4.1`, `o1`, `o3` | `gpt-5.6-terra` / `gpt-5.6-sol` |
+| `claude-3-5-sonnet` | `claude-sonnet-5-5` |
+| `claude-3-5-haiku` | `claude-haiku-5-5` |
+| `mistral` | `mistral-small-2603` |
+| `llama`, `gpt-oss` | `tinfoil/gpt-oss-120b` |
+
+Aliases live in `duckai_web2api/models.py`.
+
+## Notes and limitations
+
+- **The browser must be headful.** `headless: true` gets `418 ERR_BN_LIMIT`; keep
+  `headless: false`. The window can be minimised after start-up, but do not move it
+  off-screen and do not spoof `user_agent` — either breaks the anti-bot challenge.
+- One chat request is served at a time (a shared browser page + lock). The first
+  request after start-up sends one tiny warm-up message to register the site's RSA key.
+- Only HTTP proxies are supported (`http://host:port`), not SOCKS.
+
+## Errors
+
+duck.ai error codes are passed through as `error.code`:
+
+| code | meaning / fix |
+| --- | --- |
+| `ERR_BN_LIMIT` | IP flagged as bot network, or the browser is headless. Use a residential/clean egress, `headless: false`. |
+| `ERR_CHALLENGE` | anti-bot challenge rejected. The page reloads and retries once automatically; usually a datacenter IP. |
+| `ERR_BAD_REQUEST` | signing key went stale. The page reloads, re-captures the key and retries once. |
+| `ERR_COUNTRY_NOT_SUPPORTED` | region block; use a proxy in a supported country |
+| `ERR_TIMEOUT` | no answer within `request_timeout` |
+
+## Windows helpers
+
+`start.cmd` / `stop.cmd` / `open.cmd` run the server in the background, stop it by PID
+and open the UI. `scripts/make_shortcuts.vbs` creates desktop shortcuts for them.
+
+## Security
+
+- `config.json`, `cookies.txt`, `*.log`, `*.pid` are git-ignored.
+- `python scripts/check_secrets.py` scans staged files and exits non-zero if it
+  finds a token, a key or a DuckDuckGo cookie row. Use it as a pre-push hook:
+
+```bash
+printf '#!/bin/sh\npython scripts/check_secrets.py || exit 1\n' > .git/hooks/pre-push
+chmod +x .git/hooks/pre-push
+```
+
+- The browser profile is created in Playwright's temporary directory and deleted on exit.
+- The provided cookie file is read-only; only `duckduckgo.com` / `duck.ai` rows leave it.
+
+## Disclaimer
+
+Duck.ai is a service of DuckDuckGo. This project is unofficial, unaffiliated and
+intended for personal experimentation. Scraping it may violate DuckDuckGo's terms
+of service and can get your IP rate-limited. Do not run it as a public service.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+---
+
+### Быстрый старт (RU)
+
+```bat
+pip install -r requirements.txt
+copy config.json.example config.json
+python run.py
+```
+
+Открыть `http://127.0.0.1:8788`. Если страна заблокирована (`ERR_COUNTRY_NOT_SUPPORTED`)
+или прилетает `ERR_BN_LIMIT` — прописать рабочий прокси в `proxy`.

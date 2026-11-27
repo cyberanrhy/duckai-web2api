@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>duckai-web2api</title>
+<style>
+  :root { color-scheme: dark; --bg:#101214; --panel:#171a1d; --line:#2a2f34; --txt:#e8ebee; --dim:#8b949e; --accent:#3fb950; }
+  * { box-sizing: border-box; }
+  body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg); color:var(--txt);
+         font:15px/1.55 "Segoe UI", system-ui, sans-serif; }
+  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--panel); }
+  header h1 { font-size:15px; margin:0; font-weight:600; letter-spacing:.2px; }
+  header .badge { font-size:11px; color:var(--dim); border:1px solid var(--line); border-radius:99px; padding:2px 8px; }
+  header .spacer { flex:1; }
+  select, input, button, textarea { font:inherit; color:var(--txt); background:#121517; border:1px solid var(--line); border-radius:8px; }
+  select { padding:6px 10px; }
+  #log { flex:1; overflow:auto; padding:20px 16px 8px; display:flex; flex-direction:column; gap:14px; }
+  .msg { max-width:min(860px,95%); padding:10px 14px; border-radius:12px; white-space:pre-wrap; word-wrap:break-word; }
+  .user { align-self:flex-end; background:#1f6feb22; border:1px solid #1f6feb55; }
+  .assistant { align-self:flex-start; background:var(--panel); border:1px solid var(--line); }
+  .meta { font-size:11px; color:var(--dim); margin-bottom:4px; }
+  form { display:flex; gap:10px; padding:12px 16px 16px; border-top:1px solid var(--line); background:var(--panel); }
+  textarea { flex:1; resize:none; padding:10px 12px; height:60px; outline:none; }
+  textarea:focus { border-color:#3d444d; }
+  button { padding:0 18px; cursor:pointer; background:var(--accent); color:#08130a; font-weight:600; border:none; }
+  button:disabled { opacity:.5; cursor:default; }
+  button.ghost { background:#121517; color:var(--txt); border:1px solid var(--line); font-weight:400; padding:0 12px; }
+  .err { align-self:flex-start; border:1px solid #f8514966; background:#f8514915; color:#ffb3ae; }
+</style>
+</head>
+<body>
+<header>
+  <h1>duckai-web2api</h1>
+  <span class="badge" id="status">connecting…</span>
+  <span class="spacer"></span>
+  <input id="key" placeholder="API key (optional)" style="padding:6px 10px;width:190px">
+  <select id="model"></select>
+  <button class="ghost" id="clear" type="button">Clear</button>
+</header>
+<div id="log"></div>
+<form id="form">
+  <textarea id="prompt" placeholder="Сообщение… (Enter — отправить, Shift+Enter — новая строка)"></textarea>
+  <button id="send" type="submit">Send</button>
+</form>
+<script>
+const log = document.getElementById('log');
+const modelSel = document.getElementById('model');
+const statusEl = document.getElementById('status');
+const keyEl = document.getElementById('key');
+const history = [];
+let busy = false;
+
+keyEl.value = localStorage.getItem('duckai_key') || '';
+keyEl.addEventListener('change', () => localStorage.setItem('duckai_key', keyEl.value));
+
+function bubble(cls, meta) {
+  const el = document.createElement('div');
+  el.className = 'msg ' + cls;
+  if (meta) { const m = document.createElement('div'); m.className = 'meta'; m.textContent = meta; el.appendChild(m); }
+  const body = document.createElement('div');
+  el.appendChild(body); log.appendChild(el);
+  log.scrollTop = log.scrollHeight;
+  return body;
+}
+
+async function loadModels() {
+  try {
+    const r = await fetch('/v1/models');
+    const data = await r.json();
+    modelSel.innerHTML = '';
+    for (const m of data.data || []) {
+      const o = document.createElement('option');
+      o.value = m.id;
+      o.textContent = (m.name && m.name !== m.id) ? `${m.name} — ${m.id}` : m.id;
+      modelSel.appendChild(o);
+    }
+    statusEl.textContent = `ready · ${(data.data || []).length} models`;
+  } catch (e) {
+    statusEl.textContent = 'offline';
+  }
+}
+
+document.getElementById('clear').onclick = () => { history.length = 0; log.innerHTML = ''; };
+
+document.getElementById('form').onsubmit = async (ev) => {
+  ev.preventDefault();
+  if (busy) return;
+  const ta = document.getElementById('prompt');
+  const text = ta.value.trim();
+  if (!text) return;
+  ta.value = '';
+  busy = true; document.getElementById('send').disabled = true;
+
+  bubble('user', 'you').textContent = text;
+  history.push({ role: 'user', content: text });
+
+  const out = bubble('assistant', modelSel.value);
+  let acc = '';
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (keyEl.value) headers.Authorization = 'Bearer ' + keyEl.value;
+    const resp = await fetch('/v1/chat/completions', {
+      method: 'POST', headers,
+      body: JSON.stringify({ model: modelSel.value, messages: history, stream: true })
+    });
+    if (!resp.ok && !resp.body) throw new Error('HTTP ' + resp.status);
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const block = buf.slice(0, i); buf = buf.slice(i + 2);
+        for (const line of block.split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (payload === '[DONE]') continue;
+          let evt; try { evt = JSON.parse(payload); } catch { continue; }
+          if (evt.error) { out.parentElement.className = 'msg err'; out.textContent = evt.error.message; }
+          const delta = evt.choices && evt.choices[0] && evt.choices[0].delta;
+          if (delta && delta.content) { acc += delta.content; out.textContent = acc; log.scrollTop = log.scrollHeight; }
+        }
+      }
+    }
+    if (acc) history.push({ role: 'assistant', content: acc });
+  } catch (e) {
+    out.parentElement.className = 'msg err';
+    out.textContent = 'Ошибка: ' + e.message;
+  } finally {
+    busy = false; document.getElementById('send').disabled = false;
+  }
+};
+
+document.getElementById('prompt').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); document.getElementById('form').requestSubmit(); }
+});
+
+loadModels();
+setInterval(loadModels, 60000);
+</script>
+</body>
+</html>
