@@ -225,6 +225,14 @@ You are a second-opinion assistant. Answer only from the given context.
 
 Then `opencode run --agent duck "..."`, or pick **duck** from the agent list.
 
+Sanity check from the CLI:
+
+```bash
+opencode models | grep duckai        # duckai/gpt-6-luna, duckai/claude-haiku-5-5, ...
+opencode agent list | grep '^duck'   # duck (all)
+opencode run --agent duck "Explain QUIC in one sentence"
+```
+
 ### What such an agent can and cannot do
 
 | Works | Does not work |
@@ -232,10 +240,40 @@ Then `opencode run --agent duck "..."`, or pick **duck** from the agent list.
 | Q&A, drafting, review, translation | reading or editing files |
 | long conversations (older turns are trimmed automatically) | running commands, web search |
 | streaming in the TUI | function/tool calling — duck.ai has no API for it |
+| follows the confidence marking and style rules from `AGENTS.md` | images or attachments |
 
 `capabilities.tools: false` makes OpenCode stop sending tool definitions, so the
 model never pretends to call them. Requests bigger than `max_input_chars` are
 trimmed: the head of the system prompt plus the newest turns are kept.
+
+### Prompt budget
+
+duck.ai caps the whole conversation at roughly 10–20k characters, so OpenCode's
+own system prompt is the real bottleneck. Measured on a live session (`build`
+agent, 39 project skills installed):
+
+| Block | Before | After |
+| --- | ---: | ---: |
+| Skill catalog (`<available_skills>`) | 13 653 | 4 988 |
+| `AGENTS.md` | 2 991 | 1 887 |
+| MCP server instructions | 714 | 0 |
+| Base prompt + `<env>` | 4 470 | 4 470 |
+| **System prompt total** | **21 828** | **11 345** |
+
+That is 21 828 → 11 345 characters (−48%, ~5 457 → ~2 836 tokens), which is the
+difference between `ERR_INPUT_LIMIT` and a working agent. What produced it:
+
+- **Skills.** Every discovered `SKILL.md` is advertised in the system prompt with
+  its description and absolute path. Moving unused skill folders out of a
+  discovery root removes them. Discovery sources are `skills/` directories only —
+  so `.agents/skills-disabled/` is ignored and safe to keep as an archive.
+- **`AGENTS.md`.** Usually the second largest block and fully under your control.
+- **MCP.** Each connected server contributes its instructions; disabling a server
+  you do not use removes them.
+
+To see your own numbers, run the proxy with `DUCKAI_DUMP_REQUESTS=./dumps`, send
+one message, and read `messages[0].content` from the largest dump — that is the
+exact system prompt.
 
 ## Errors
 
