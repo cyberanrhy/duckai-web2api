@@ -187,7 +187,8 @@ class DuckApi:
     async def auth_middleware(self, request: web.Request, handler):
         if request.method == "OPTIONS":
             return web.Response(status=204, headers=self._cors())
-        if self.config.api_key and request.path.startswith("/v1/"):
+        if self.config.api_key and (request.path.startswith("/v1/")
+                                    or request.path.startswith("/admin/")):
             header = request.headers.get("Authorization", "")
             token = header[7:].strip() if header.lower().startswith("bearer ") else ""
             if token != self.config.api_key:
@@ -391,6 +392,15 @@ class DuckApi:
             "usage": {},
         })
 
+    async def admin_reload(self, request: web.Request) -> web.Response:
+        """Drop the browser session: new page, new signing key, re-imported cookies."""
+        try:
+            info = await self.browser.reset_session()
+        except Exception as exc:
+            self.log.exception("session reset failed")
+            return _error(500, f"session reset failed: {exc}", "reload_failed")
+        return web.json_response(info)
+
     def build_app(self) -> web.Application:
         app = web.Application(middlewares=[self.auth_middleware], client_max_size=32 * 1024 * 1024)
         app.router.add_get("/", self.index)
@@ -398,4 +408,6 @@ class DuckApi:
         app.router.add_get("/v1/models", self.list_models)
         app.router.add_post("/v1/chat/completions", self.chat_completions)
         app.router.add_post("/v1/completions", self.completions)
+        app.router.add_post("/admin/reload", self.admin_reload)
+        app.router.add_get("/admin/reload", self.admin_reload)
         return app

@@ -134,6 +134,7 @@ curl -N http://127.0.0.1:8788/v1/chat/completions \
 | GET | `/v1/models` | OpenAI model list |
 | POST | `/v1/chat/completions` | `stream` supported |
 | POST | `/v1/completions` | legacy shim |
+| POST/GET | `/admin/reload` | drop the browser session: new page, new signing key, cookie re-import |
 
 ## Model aliases
 
@@ -175,6 +176,12 @@ automatically retries the question with the next available model.
 - One chat request is served at a time (a shared browser page + lock). The first
   request after start-up sends one tiny warm-up message to register the site's RSA key.
 - Only HTTP proxies are supported (`http://host:port`), not SOCKS.
+- **Cookies are not part of duck.ai's auth.** After a full page load the browser
+  context has zero cookies and `document.cookie` is empty. What goes stale is the
+  page session: the challenge and the RSA key. `POST /admin/reload` throws that
+  away and starts a clean page, and every failed challenge/key request reloads it
+  automatically. If you still set `cookies_file`, it is re-imported whenever the
+  file's modification time changes — no restart needed.
 
 ## Using it as an OpenCode agent
 

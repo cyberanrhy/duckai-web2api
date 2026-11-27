@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 from typing import Awaitable, Callable, Iterable
 
@@ -399,6 +400,7 @@ class DuckBrowser:
         self._captured_headers: dict = {}
         self._warm_text = "ok"
         self.restricted_models: set[str] = set()
+        self._cookies_mtime: float = 0.0
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
@@ -417,6 +419,10 @@ class DuckBrowser:
             if cookies:
                 await self._context.add_cookies(cookies)
                 self.log.info("loaded %d duck.ai cookies", len(cookies))
+                try:
+                    self._cookies_mtime = os.path.getmtime(self.config.cookies_file)
+                except OSError:
+                    pass
             else:
                 self.log.warning("no duck.ai cookies in %s", self.config.cookies_file)
         await self._context.add_init_script(HOOK_JS)
@@ -531,6 +537,46 @@ class DuckBrowser:
         await self.stop()
         await self.start()
 
+    async def reset_session(self) -> dict:
+        """Throw away the current duck.ai page state and start a fresh one.
+
+        Useful when duck.ai answers ERR_CHALLENGE or keeps rejecting the signing
+        key: the next chat warms up on a clean page.
+        """
+        async with self._lock:
+            if self._browser is None or not self._browser.is_connected():
+                await self._restart()
+            else:
+                await self._open_home()
+            cookies = 0
+            if self._context is not None:
+                cookies = len(await self._context.cookies())
+            self.log.info("session reset, %d cookies in the profile", cookies)
+            return {"status": "ok", "cookies": cookies}
+
+    async def _sync_cookies(self) -> None:
+        """Re-import cookies.txt when the file changes, so a stale export can be replaced live."""
+        path = self.config.cookies_file
+        if not path or self._context is None:
+            return
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return
+        if mtime == self._cookies_mtime:
+            return
+        cookies = load_netscape_cookies(path)
+        self._cookies_mtime = mtime
+        if not cookies:
+            self.log.warning("cookie file %s has no duck.ai rows", path)
+            return
+        try:
+            await self._context.clear_cookies()
+            await self._context.add_cookies(cookies)
+            self.log.info("re-imported %d duck.ai cookies from %s", len(cookies), path)
+        except Exception as exc:
+            self.log.warning("cookie re-import failed: %s", exc)
+
     def _on_emit(self, payload: str) -> None:
         if self._queue is None:
             return
@@ -641,6 +687,7 @@ class DuckBrowser:
         async with self._lock:
             if not self._ready:
                 await self.start()
+            await self._sync_cookies()
             page = await self._ensure_page()
 
             if self._public_key is None:
