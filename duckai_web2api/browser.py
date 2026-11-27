@@ -266,6 +266,56 @@ def load_netscape_cookies(path: str) -> list[dict]:
     return cookies
 
 
+def _enum_windows() -> list[int]:
+    """All top-level window handles, in Z order."""
+    handles: list[int] = []
+    try:
+        import ctypes
+        import ctypes.wintypes as w
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+        @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        def callback(hwnd, _):
+            handles.append(hwnd)
+            return True
+
+        user32.EnumWindows(callback, 0)
+    except Exception:
+        pass
+    return handles
+
+
+def _window_title(hwnd: int) -> str:
+    try:
+        import ctypes
+        import ctypes.wintypes as w
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        return buf.value
+    except Exception:
+        return ""
+
+
+def _minimize_window(hwnd: int) -> bool:
+    try:
+        import ctypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        if not user32.IsWindowVisible(hwnd):
+            return False
+        SW_MINIMIZE = 6
+        user32.ShowWindow(hwnd, SW_MINIMIZE)
+        return True
+    except Exception:
+        return False
+
+
 class DuckBrowser:
     """A headful browser that speaks the duck.ai chat protocol."""
 
@@ -287,6 +337,7 @@ class DuckBrowser:
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
+        before = _enum_windows()
         self._pw = await async_playwright().start()
         self._browser = await self._launch()
         # No user-agent override and no off-screen window: duck.ai's anti-bot
@@ -308,6 +359,24 @@ class DuckBrowser:
         await self._page.expose_function("__duckEmit", self._on_emit)
         await self._ensure_page()
         self._ready = True
+        if self.config.minimize_window and not self.config.headless:
+            await self._minimize_own_window(before)
+
+    async def _minimize_own_window(self, before: list[int]) -> bool:
+        """Minimise the window we just opened, so it does not clutter the taskbar.
+
+        The window must stay on screen (not off-screen and not closed): duck.ai's
+        challenge inspects element geometry, and off-screen windows fail it.
+        """
+        await asyncio.sleep(1.5)
+        for hwnd in _enum_windows():
+            if hwnd in before:
+                continue
+            if "duck.ai" in _window_title(hwnd).lower() and _minimize_window(hwnd):
+                self.log.info("browser window minimised")
+                return True
+        self.log.warning("could not find the browser window to minimise")
+        return False
 
     async def _launch(self) -> Browser:
         assert self._pw is not None
@@ -316,6 +385,9 @@ class DuckBrowser:
             "args": [
                 "--no-sandbox",
                 "--disable-blink-features=AutomationControlled",
+                "--disable-backgrounding-occluded-windows",
+                "--disable-renderer-backgrounding",
+                "--disable-background-timer-throttling",
             ],
         }
         if self.config.browser_channel:

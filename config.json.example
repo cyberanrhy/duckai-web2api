@@ -8,5 +8,6 @@
   "default_model": "gpt-4o-mini",
   "request_timeout": 180,
   "cookies_file": "",
-  "models_refresh_seconds": 1800
+  "models_refresh_seconds": 1800,
+  "minimize_window": true
 }

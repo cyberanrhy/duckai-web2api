@@ -80,6 +80,7 @@ python run.py --port 9000 --proxy http://127.0.0.1:10809 --log-level DEBUG
 | `request_timeout` | `180` | seconds to wait for one answer |
 | `cookies_file` | `""` | optional Netscape `cookies.txt`; duck.ai needs none |
 | `models_refresh_seconds` | `1800` | model list cache TTL |
+| `minimize_window` | `true` | minimise the automation window after start-up (it keeps working minimised) |
 
 Environment overrides: `DUCKAI_HOST`, `DUCKAI_PORT`, `DUCKAI_API_KEY`,
 `DUCKAI_PROXY`, `DUCKAI_COOKIES`, `DUCKAI_HEADLESS`, `DUCKAI_CONFIG`.
@@ -143,8 +144,9 @@ Aliases live in `duckai_web2api/models.py`.
 ## Notes and limitations
 
 - **The browser must be headful.** `headless: true` gets `418 ERR_BN_LIMIT`; keep
-  `headless: false`. The window can be minimised after start-up, but do not move it
-  off-screen and do not spoof `user_agent` — either breaks the anti-bot challenge.
+  `headless: false`. The window is minimised automatically after start-up
+  (`minimize_window`) and keeps working while minimised. Do not move it off-screen
+  and do not spoof `user_agent` — either breaks the anti-bot challenge.
 - One chat request is served at a time (a shared browser page + lock). The first
   request after start-up sends one tiny warm-up message to register the site's RSA key.
 - Only HTTP proxies are supported (`http://host:port`), not SOCKS.

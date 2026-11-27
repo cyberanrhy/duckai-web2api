@@ -22,6 +22,7 @@ class Config:
     request_timeout: int = 180
     cookies_file: str = ""
     models_refresh_seconds: int = 1800
+    minimize_window: bool = True
 
     @classmethod
     def load(cls, path: str | os.PathLike | None = None) -> "Config":
@@ -52,6 +53,8 @@ class Config:
         cfg.cookies_file = os.environ.get("DUCKAI_COOKIES", cfg.cookies_file)
         if os.environ.get("DUCKAI_HEADLESS"):
             cfg.headless = os.environ["DUCKAI_HEADLESS"].lower() not in ("0", "false", "no")
+        if os.environ.get("DUCKAI_MINIMIZE_WINDOW"):
+            cfg.minimize_window = os.environ["DUCKAI_MINIMIZE_WINDOW"].lower() not in ("0", "false", "no")
         return cfg
 
     def as_dict(self) -> dict:
