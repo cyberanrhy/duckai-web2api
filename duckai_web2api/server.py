@@ -36,19 +36,11 @@ def _chars(content) -> int:
     return 0
 
 
-TOOL_RULES = """# Tool calling
+TOOL_RULES = """You are an assistant with tools. To call a tool, reply with ONLY this JSON and nothing else:
 
-You may call tools. To call one, reply with one JSON object and nothing else:
 {"tool": "<name>", "arguments": { ... }}
 
-Rules:
-- Use only the tools listed below.
-- "arguments" must match the tool's parameters.
-- No prose, no markdown fences, no comments around the JSON.
-- If no tool is needed, answer normally without any JSON.
-- After a tool result arrives, either call another tool or answer.
-
-Tools:
+Available tools:
 """
 
 
@@ -93,12 +85,82 @@ def compact_tools(tools: list, budget: int = 2200) -> str:
     return "\n".join(lines)
 
 
+def _example_call(tools: list) -> str:
+    """A concrete example call, built from the first tool, so the model copies the shape."""
+    for tool in tools:
+        fn = tool.get("function") if isinstance(tool, dict) else None
+        fn = fn if isinstance(fn, dict) else tool
+        if not isinstance(fn, dict) or not fn.get("name"):
+            continue
+        params = fn.get("parameters") if isinstance(fn.get("parameters"), dict) else {}
+        props = params.get("properties") if isinstance(params.get("properties"), dict) else {}
+        required = set(params.get("required") or [])
+        args = {}
+        for key, schema in props.items():
+            if required and key not in required:
+                continue
+            kind = _type_of(schema)
+            args[key] = 1 if kind == "number" else (True if kind == "boolean" else f"<{key}>")
+        name = fn["name"]
+        example = {"tool": name, "arguments": args}
+        hint = ", ".join(f"{k}=<{k}>" for k in args) or "no arguments"
+        return (f"\nExample. Request: call {name} with {hint}.\n"
+                f"Reply: {json.dumps(example, ensure_ascii=False)}\n")
+    return ""
+
+
 def with_tool_prompt(messages: list, tools: list) -> list:
+    """Teach the call format with a worked example, then ask the real question.
+
+    duck.ai's own instructions tell the model it cannot touch files, so an
+    instruction alone is often ignored. Showing the call as an assistant turn the
+    model already produced works far better.
+    """
     spec = compact_tools(tools)
     if not spec:
         return messages
-    hint = {"role": "system", "content": TOOL_RULES + spec}
-    return list(messages) + [hint]
+    block = TOOL_RULES + spec + "\nIf no tool is needed, answer normally.\n\n"
+
+    demo = None
+    last_user = ""
+    for tool in tools:
+        fn = tool.get("function") if isinstance(tool, dict) else None
+        fn = fn if isinstance(fn, dict) else tool
+        if isinstance(fn, dict) and fn.get("name"):
+            params = fn.get("parameters") if isinstance(fn.get("parameters"), dict) else {}
+            props = params.get("properties") if isinstance(params.get("properties"), dict) else {}
+            required = set(params.get("required") or [])
+            args = {}
+            for key, schema in props.items():
+                if required and key not in required:
+                    continue
+                kind = _type_of(schema)
+                if kind == "number":
+                    args[key] = 1
+                elif kind == "boolean":
+                    args[key] = True
+                elif "path" in key.lower() or "file" in key.lower():
+                    args[key] = "C:\\example\\file.txt"
+                else:
+                    args[key] = f"<{key}>"
+            demo = {"tool": fn["name"], "arguments": args}
+            break
+
+    out = list(messages)
+    for i in range(len(out) - 1, -1, -1):
+        if (out[i].get("role") or "").lower() == "user":
+            content = out[i].get("content")
+            last_user = content if isinstance(content, str) else ""
+            out[i] = {**out[i], "content": block + last_user}
+            break
+    if demo is None:
+        return out
+
+    demo_text = json.dumps(demo, ensure_ascii=False)
+    out.append({"role": "user", "content": "Show how you call a tool."})
+    out.append({"role": "assistant", "content": demo_text})
+    out.append({"role": "user", "content": "Now do this task: " + last_user})
+    return out
 
 
 def parse_tool_call(text: str) -> dict | None:
@@ -392,6 +454,10 @@ class DuckApi:
             "usage": {},
         })
 
+    async def admin_show(self, request: web.Request) -> web.Response:
+        """Restore the browser window so a human can solve a captcha."""
+        return web.json_response({"status": "ok", "shown": self.browser.show_window()})
+
     async def admin_reload(self, request: web.Request) -> web.Response:
         """Drop the browser session: new page, new signing key, re-imported cookies."""
         try:
@@ -410,4 +476,6 @@ class DuckApi:
         app.router.add_post("/v1/completions", self.completions)
         app.router.add_post("/admin/reload", self.admin_reload)
         app.router.add_get("/admin/reload", self.admin_reload)
+        app.router.add_post("/admin/show", self.admin_show)
+        app.router.add_get("/admin/show", self.admin_show)
         return app

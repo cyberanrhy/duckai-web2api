@@ -26,6 +26,7 @@ class Config:
     max_input_chars: int = 12000
     dump_requests: str = ""
     tool_emulation: bool = True
+    profile_dir: str = ".browser-profile"
 
     @classmethod
     def load(cls, path: str | os.PathLike | None = None) -> "Config":
@@ -59,6 +60,9 @@ class Config:
         if os.environ.get("DUCKAI_MINIMIZE_WINDOW"):
             cfg.minimize_window = os.environ["DUCKAI_MINIMIZE_WINDOW"].lower() not in ("0", "false", "no")
         cfg.dump_requests = os.environ.get("DUCKAI_DUMP_REQUESTS", cfg.dump_requests)
+        if cfg.profile_dir and not Path(cfg.profile_dir).is_absolute():
+            base = Path(cfg._source).resolve().parent if cfg._source.endswith(".json") else ROOT
+            cfg.profile_dir = str(base / cfg.profile_dir)
         return cfg
 
     def as_dict(self) -> dict:

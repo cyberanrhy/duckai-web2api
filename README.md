@@ -83,7 +83,8 @@ python run.py --port 9000 --proxy http://127.0.0.1:10809 --log-level DEBUG
 | `minimize_window` | `true` | minimise the automation window after start-up (it keeps working minimised) |
 | `max_input_chars` | `12000` | trim older turns / the system prompt to stay under duck.ai's input limit |
 | `dump_requests` | `""` | folder where incoming request bodies are written, for inspecting prompts |
-| `tool_emulation` | `true` | turn text `{"tool": ...}` answers into real `tool_calls` when the client sends `tools` |
+| `tool_emulation` | `false` | experimental: turn text `{"tool": ...}` answers into `tool_calls` |
+| `profile_dir` | `.browser-profile` | persistent browser profile; keeps a solved captcha across restarts |
 
 `dump_requests` also comes from `DUCKAI_DUMP_REQUESTS`:
 
@@ -135,6 +136,7 @@ curl -N http://127.0.0.1:8788/v1/chat/completions \
 | POST | `/v1/chat/completions` | `stream` supported |
 | POST | `/v1/completions` | legacy shim |
 | POST/GET | `/admin/reload` | drop the browser session: new page, new signing key, cookie re-import |
+| POST/GET | `/admin/show` | restore the minimised browser window (for solving a captcha) |
 
 ## Model aliases
 
@@ -182,6 +184,10 @@ automatically retries the question with the next available model.
   away and starts a clean page, and every failed challenge/key request reloads it
   automatically. If you still set `cookies_file`, it is re-imported whenever the
   file's modification time changes — no restart needed.
+- **A solved captcha is worth keeping.** Duck.ai sometimes shows a captcha in the
+  automation window; passing it clears the block. `POST /admin/show` brings the
+  minimised window back for that, and `profile_dir` (`.browser-profile` by
+  default) keeps the clearance across restarts.
 
 ## Using it as an OpenCode agent
 
@@ -250,20 +256,22 @@ opencode run --agent duck "Explain QUIC in one sentence"
 | streaming in the TUI | function/tool calling — duck.ai has no API for it |
 | follows the confidence marking and style rules from `AGENTS.md` | images or attachments |
 
-`capabilities.tools: false` makes OpenCode stop sending tool definitions, so the
-model never pretends to call them. Requests bigger than `max_input_chars` are
-trimmed: the head of the system prompt plus the newest turns are kept.
+Requests bigger than `max_input_chars` are trimmed: the head of the system prompt
+plus the newest turns are kept.
 
-### Tool calling (emulated)
+### Tool calling (emulated, does not work in practice)
 
-Duck.ai has no function-calling API, so the proxy emulates it: tool schemas are
-compacted into the system prompt, the model answers with
-`{"tool": "...", "arguments": {...}}`, and the proxy turns that into a real
-OpenAI `tool_calls` response. Set `"tool_emulation": false` to switch it off.
+Duck.ai has no function-calling API, so the proxy can emulate it: tool schemas are
+compacted into the prompt, the model answers with `{"tool": "...", "arguments": {...}}`,
+and the proxy turns that into a real OpenAI `tool_calls` response.
 
-With tools enabled, keep `capabilities.tools: true` in the OpenCode model entry
-and allow the actions you want in the agent file. Details and limits:
-[docs/tool-calling.md](docs/tool-calling.md).
+It is **off by default** because Duck.ai's own system prompt tells the model it has
+no access to the user's files or commands, and the model follows that over anything
+injected into the user turn. Three prompt strategies were tried; all were refused.
+The plumbing works, the model refuses. See [docs/tool-calling.md](docs/tool-calling.md).
+
+The practical pattern is the one above: Duck.ai gives the reasoning, the primary
+OpenCode agent does the file and shell work and passes the context in.
 
 ### Prompt budget
 

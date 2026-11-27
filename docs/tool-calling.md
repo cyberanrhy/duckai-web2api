@@ -1,33 +1,40 @@
-# Tool calling (emulated)
+# Tool calling (emulated) — tested, does not work in practice
 
-Duck.ai has no function-calling API: its stream carries text only. This proxy
-therefore emulates it.
+Duck.ai has no function-calling API: its stream carries text only. This proxy can
+emulate it — the client's tool schemas are compacted into the prompt, the model is
+asked to answer with `{"tool": ..., "arguments": ...}`, and such an answer is
+converted into a real OpenAI `tool_calls` response.
 
-When a request contains `tools`, the proxy appends a compact list of their
-signatures to the system prompt and tells the model to answer a call with a single
-JSON object:
+**It does not work reliably, so it is off by default** (`"tool_emulation": false`).
 
-```json
-{"tool": "read", "arguments": {"path": "README.md"}}
-```
+## What was tried
 
-If the whole answer is such an object, the proxy converts it into a real OpenAI
-`tool_calls` response (`finish_reason: "tool_calls"`, both streaming and
-non-streaming), and the client runs the tool. Otherwise the answer is passed
-through as normal text.
+| Approach | Result |
+| --- | --- |
+| Tool list + "reply with only this JSON" | Model answers `{"time": "14:07 UTC"}` — right idea, wrong shape |
+| Rules placed right before the question | Ignored; model answers in prose |
+| Worked example as an assistant turn (few-shot) | Ignored; model still answers in prose |
+| Isolated probe (single fresh page, one tool) | Returned the exact call once |
 
-## What it costs and where it breaks
+## Why it fails
 
-- **Schemas are compacted.** OpenCode sends full JSON Schemas for every tool,
-  which alone would exceed duck.ai's input limit. The proxy turns them into
-  `name(path*: string, ...)` lines capped at ~2200 characters. Argument names and
-  types survive; long descriptions and deep nesting do not.
-- **Only whole-message JSON counts.** An answer that merely mentions JSON stays
-  text, so ordinary replies are never mistaken for calls.
-- **The model must comply.** `gpt-6-luna` and `gpt-5.4-mini` emit the format
-  reliably. Weaker models may add prose or fences; the parser strips fences, but
-  prose before the JSON makes the call a plain answer.
-- **No parallel calls.** A message with two tool calls is answered with the first
-  one only; the model then continues after seeing the result.
+Duck.ai wraps every chat in its own system prompt, which states that the assistant
+has **no access to the user's computer, files or commands**. The models follow that
+instruction over anything injected into the user turn, so they answer
+"I can't access files on your computer" instead of emitting a call. The plumbing is
+correct — the request is delivered with the tool block (verified in the logs, 4
+messages, 568 characters) — the model just refuses to pretend it has tools.
 
-Disable with `"tool_emulation": false` in `config.json`.
+A single probe succeeded once, which is not enough to build an agent on.
+
+## What to use instead
+
+Run Duck.ai as a reasoning/second-opinion agent without tools, and let the primary
+OpenCode agent do the file and shell work, passing the needed context into the
+question. See the `duck` agent in `README.md`.
+
+## If you want to re-test
+
+Set `"tool_emulation": true`, turn on `capabilities.tools` for the model in the
+OpenCode config, and send one request with a `tools` array. If the answer is prose,
+nothing changed on Duck.ai's side.

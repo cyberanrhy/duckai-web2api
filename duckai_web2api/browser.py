@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import time
+from pathlib import Path
 from typing import Awaitable, Callable, Iterable
 
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
@@ -381,6 +382,19 @@ def trim_messages(messages: Iterable[dict], limit: int) -> list[dict]:
     return out
 
 
+def _restore_window(hwnd: int) -> bool:
+    try:
+        import ctypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        SW_RESTORE = 9
+        user32.ShowWindow(hwnd, SW_RESTORE)
+        user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        return False
+
+
 class DuckBrowser:
     """A headful browser that speaks the duck.ai chat protocol."""
 
@@ -401,19 +415,43 @@ class DuckBrowser:
         self._warm_text = "ok"
         self.restricted_models: set[str] = set()
         self._cookies_mtime: float = 0.0
+        self._persistent = False
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
         before = _enum_windows()
         self._pw = await async_playwright().start()
-        self._browser = await self._launch()
         # No user-agent override and no off-screen window: duck.ai's anti-bot
         # challenge compares the UA against the browser's own client hints and
         # inspects element geometry, so both would make it fail with 418.
-        self._context = await self._browser.new_context(
-            locale="en-US",
-            viewport={"width": 1280, "height": 900},
-        )
+        if self.config.profile_dir:
+            # a persistent profile keeps the anti-bot clearance (a solved captcha)
+            # across restarts
+            assert self._pw is not None
+            profile = Path(self.config.profile_dir)
+            profile.mkdir(parents=True, exist_ok=True)
+            kwargs: dict = {
+                "user_data_dir": str(profile),
+                "headless": self.config.headless,
+                "locale": "en-US",
+                "viewport": {"width": 1280, "height": 900},
+                "args": self._chrome_args(),
+            }
+            if self.config.browser_channel:
+                kwargs["channel"] = self.config.browser_channel
+            if self.config.proxy:
+                kwargs["proxy"] = {"server": self.config.proxy}
+            self.log.info("using persistent browser profile %s", profile)
+            self._context = await self._pw.chromium.launch_persistent_context(**kwargs)
+            self._browser = self._context.browser
+            self._persistent = True
+        else:
+            self._browser = await self._launch()
+            self._context = await self._browser.new_context(
+                locale="en-US",
+                viewport={"width": 1280, "height": 900},
+            )
+            self._persistent = False
         if self.config.cookies_file:
             cookies = load_netscape_cookies(self.config.cookies_file)
             if cookies:
@@ -449,17 +487,20 @@ class DuckBrowser:
         self.log.warning("could not find the browser window to minimise")
         return False
 
+    def _chrome_args(self) -> list[str]:
+        return [
+            "--no-sandbox",
+            "--disable-blink-features=AutomationControlled",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
+            "--disable-background-timer-throttling",
+        ]
+
     async def _launch(self) -> Browser:
         assert self._pw is not None
         kwargs: dict = {
             "headless": self.config.headless,
-            "args": [
-                "--no-sandbox",
-                "--disable-blink-features=AutomationControlled",
-                "--disable-backgrounding-occluded-windows",
-                "--disable-renderer-backgrounding",
-                "--disable-background-timer-throttling",
-            ],
+            "args": self._chrome_args(),
         }
         if self.config.browser_channel:
             kwargs["channel"] = self.config.browser_channel
@@ -520,7 +561,7 @@ class DuckBrowser:
 
     async def _ensure_page(self) -> Page:
         """Return a page that really is on duck.ai, recovering if it was closed."""
-        if self._browser is None or not self._browser.is_connected():
+        if not self._browser_alive():
             self.log.warning("browser window is gone, restarting it")
             await self._restart()
         assert self._context is not None
@@ -537,6 +578,19 @@ class DuckBrowser:
         await self.stop()
         await self.start()
 
+    def show_window(self) -> bool:
+        """Bring the automation window back, so a captcha can be solved by hand."""
+        for hwnd in _enum_windows():
+            if "duck.ai" in _window_title(hwnd).lower() and _restore_window(hwnd):
+                self.log.info("browser window restored for manual captcha")
+                return True
+        return False
+
+    def _browser_alive(self) -> bool:
+        if self._persistent:
+            return self._context is not None
+        return self._browser is not None and self._browser.is_connected()
+
     async def reset_session(self) -> dict:
         """Throw away the current duck.ai page state and start a fresh one.
 
@@ -544,7 +598,7 @@ class DuckBrowser:
         key: the next chat warms up on a clean page.
         """
         async with self._lock:
-            if self._browser is None or not self._browser.is_connected():
+            if not self._browser_alive():
                 await self._restart()
             else:
                 await self._open_home()
