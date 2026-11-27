@@ -81,6 +81,7 @@ python run.py --port 9000 --proxy http://127.0.0.1:10809 --log-level DEBUG
 | `cookies_file` | `""` | optional Netscape `cookies.txt`; duck.ai needs none |
 | `models_refresh_seconds` | `1800` | model list cache TTL |
 | `minimize_window` | `true` | minimise the automation window after start-up (it keeps working minimised) |
+| `max_input_chars` | `12000` | trim older turns / the system prompt to stay under duck.ai's input limit |
 
 Environment overrides: `DUCKAI_HOST`, `DUCKAI_PORT`, `DUCKAI_API_KEY`,
 `DUCKAI_PROXY`, `DUCKAI_COOKIES`, `DUCKAI_HEADLESS`, `DUCKAI_CONFIG`.
@@ -166,6 +167,68 @@ automatically retries the question with the next available model.
   request after start-up sends one tiny warm-up message to register the site's RSA key.
 - Only HTTP proxies are supported (`http://host:port`), not SOCKS.
 
+## Using it as an OpenCode agent
+
+Two pieces: a provider and an agent file.
+
+`~/.config/opencode/opencode.jsonc` (V2 shape):
+
+```jsonc
+{
+  "providers": {
+    "duckai": {
+      "name": "Duck.ai",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "http://127.0.0.1:8788/v1", "apiKey": "duckai-local" },
+      "models": {
+        "gpt-6-luna": {
+          "name": "Duck.ai — GPT-6 Luna",
+          "capabilities": { "tools": false, "freeform": [], "input": ["text"], "output": ["text"] },
+          "limit": { "context": 131072, "output": 8192 }
+        }
+      }
+    }
+  }
+}
+```
+
+OpenCode 1.x still reads the V1 shape, so if `opencode run --model duckai/...`
+says "unknown model", also add the same provider under the singular `provider`
+key with `npm` + `options` and `"tool_call": false` on each model.
+
+`~/.config/opencode/agents/duck.md`:
+
+```md
+---
+description: Second opinion from Duck.ai (text only, no tools)
+mode: all
+model: duckai/gpt-6-luna
+permissions:
+  - action: edit
+    resource: "*"
+    effect: deny
+  - action: shell
+    resource: "*"
+    effect: deny
+---
+
+You are a second-opinion assistant. Answer only from the given context.
+```
+
+Then `opencode run --agent duck "..."`, or pick **duck** from the agent list.
+
+### What such an agent can and cannot do
+
+| Works | Does not work |
+| --- | --- |
+| Q&A, drafting, review, translation | reading or editing files |
+| long conversations (older turns are trimmed automatically) | running commands, web search |
+| streaming in the TUI | function/tool calling — duck.ai has no API for it |
+
+`capabilities.tools: false` makes OpenCode stop sending tool definitions, so the
+model never pretends to call them. Requests bigger than `max_input_chars` are
+trimmed: the head of the system prompt plus the newest turns are kept.
+
 ## Errors
 
 duck.ai error codes are passed through as `error.code`:
@@ -177,6 +240,7 @@ duck.ai error codes are passed through as `error.code`:
 | `ERR_BAD_REQUEST` | signing key went stale. The page reloads, re-captures the key and retries once. |
 | `ERR_MODEL_RESTRICTED` | that model needs a signed-in DuckDuckGo account; pick another one |
 | `ERR_MODEL_UNAVAILABLE` | duck.ai refuses this model even after a page reload; pick another one |
+| `ERR_INPUT_LIMIT` | conversation too long; lower `max_input_chars` or start a new chat |
 | `ERR_COUNTRY_NOT_SUPPORTED` | region block; use a proxy in a supported country |
 | `ERR_TIMEOUT` | no answer within `request_timeout` |
 

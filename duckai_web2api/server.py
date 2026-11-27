@@ -27,6 +27,15 @@ def _estimate_tokens(text: str) -> int:
     return max(1, len(text) // 4)
 
 
+def _chars(content) -> int:
+    """Rough size of a message's content, whatever shape it arrives in."""
+    if isinstance(content, str):
+        return len(content)
+    if isinstance(content, list):
+        return sum(len(p.get("text", "")) for p in content if isinstance(p, dict))
+    return 0
+
+
 def _error(status: int, message: str, code: str, err_type: str = "proxy_error") -> web.Response:
     return web.json_response(
         {"error": {"message": message, "type": err_type, "code": code}},
@@ -38,6 +47,7 @@ class DuckApi:
     def __init__(self, config, browser: DuckBrowser):
         self.config = config
         self.browser = browser
+        self.log = log
 
     # -- auth --------------------------------------------------------------
     @web.middleware
@@ -99,6 +109,9 @@ class DuckApi:
         stream = bool(body.get("stream"))
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         created = _now()
+        prompt_chars = sum(_chars(m.get("content")) for m in messages)
+        self.log.info("chat %s: %d messages, %d chars, stream=%s",
+                      model, len(messages), prompt_chars, stream)
 
         if not stream:
             try:

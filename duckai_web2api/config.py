@@ -23,6 +23,7 @@ class Config:
     cookies_file: str = ""
     models_refresh_seconds: int = 1800
     minimize_window: bool = True
+    max_input_chars: int = 12000
 
     @classmethod
     def load(cls, path: str | os.PathLike | None = None) -> "Config":

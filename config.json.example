@@ -9,5 +9,6 @@
   "request_timeout": 180,
   "cookies_file": "",
   "models_refresh_seconds": 1800,
-  "minimize_window": true
+  "minimize_window": true,
+  "max_input_chars": 12000
 }

@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from duckai_web2api.browser import _to_duck_messages, load_netscape_cookies
+from duckai_web2api.browser import _to_duck_messages, load_netscape_cookies, trim_messages
 from duckai_web2api.models import ALIASES, STATIC_MODELS, resolve
 
 
@@ -39,6 +39,35 @@ class TestMessages(unittest.TestCase):
             "content": [{"type": "text", "text": "look"}, {"type": "image_url", "image_url": {"url": "x"}}],
         }])
         self.assertEqual(out[0]["content"][0]["text"], "look")
+
+    def test_assistant_turn_uses_parts(self):
+        out = _to_duck_messages([
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello"},
+            {"role": "user", "content": "again"},
+        ])
+        self.assertEqual(out[1], {"role": "assistant", "content": "",
+                                  "parts": [{"type": "text", "text": "hello"}]})
+
+
+class TestTrim(unittest.TestCase):
+    def test_short_input_is_untouched(self):
+        msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}]
+        self.assertEqual(trim_messages(msgs, 1000), msgs)
+
+    def test_long_input_keeps_newest_turn(self):
+        msgs = [
+            {"role": "system", "content": "s" * 5000},
+            {"role": "user", "content": "old " * 2000},
+            {"role": "assistant", "content": "reply " * 1000},
+            {"role": "user", "content": "the real question"},
+        ]
+        out = trim_messages(msgs, 6000)
+        total = sum(len(m["content"]) for m in out)
+        self.assertLessEqual(total, 6100)
+        self.assertEqual(out[-1]["content"], "the real question")
+        self.assertEqual(out[0]["role"], "system")
+        self.assertIn("truncated", out[0]["content"])
 
 
 class TestModels(unittest.TestCase):

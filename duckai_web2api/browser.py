@@ -46,6 +46,8 @@ FRIENDLY_ERRORS = {
                              "or tinfoil/gemma4-31b instead.", 404),
     "ERR_MODEL_UNAVAILABLE": ("Duck.ai refused this model even after a page reload. "
                               "Try another model from /v1/models.", 502),
+    "ERR_INPUT_LIMIT": ("The conversation is too long for duck.ai (roughly 10k characters). "
+                        "Start a new chat or shorten the input.", 413),
     "JS_EXCEPTION": ("The duck.ai page lost its session. Reloading it and retrying.", 502),
     "ERR_BROWSER": ("The automation browser window was closed. Restarting it.", 502),
 }
@@ -228,7 +230,12 @@ def _to_duck_messages(messages: Iterable[dict]) -> list[dict]:
             role = "user"
         if role not in ("user", "assistant"):
             role = "user"
-        converted.append({"role": role, "content": [{"type": "text", "text": text}]})
+        if role == "assistant":
+            # duck.ai stores assistant turns as empty content plus "parts"
+            converted.append({"role": "assistant", "content": "",
+                              "parts": [{"type": "text", "text": text}]})
+        else:
+            converted.append({"role": "user", "content": [{"type": "text", "text": text}]})
     if system_parts:
         prefix = "\n\n".join(system_parts)
         if converted and converted[0]["role"] == "user":
@@ -319,6 +326,56 @@ def _minimize_window(hwnd: int) -> bool:
         return True
     except Exception:
         return False
+
+
+def trim_messages(messages: Iterable[dict], limit: int) -> list[dict]:
+    """Keep a request inside duck.ai's input limit.
+
+    duck.ai rejects conversations over roughly 10-20k characters with
+    ``ERR_INPUT_LIMIT``. OpenCode's system prompt alone is bigger than that, so
+    keep the head of the system prompt plus the newest turns.
+    """
+    items: list[dict] = []
+    for msg in messages:
+        content = msg.get("content")
+        if isinstance(content, list):
+            text = "\n".join(p.get("text", "") for p in content if isinstance(p, dict))
+        else:
+            text = content if isinstance(content, str) else str(content or "")
+        items.append({"role": (msg.get("role") or "user").lower(), "text": text})
+
+    total = sum(len(i["text"]) for i in items)
+    if total <= limit:
+        return [{"role": i["role"], "content": i["text"]} for i in items]
+
+    system = [i["text"] for i in items if i["role"] == "system"]
+    turns = [i for i in items if i["role"] != "system"]
+
+    out: list[dict] = []
+    budget = limit
+    if system:
+        head = "\n\n".join(system)
+        cap = max(512, limit // 2)
+        if len(head) > cap:
+            head = head[:cap].rstrip() + "\n\n[... system prompt truncated to fit duck.ai ...]"
+        out.append({"role": "system", "content": head})
+        budget -= len(head)
+
+    kept: list[dict] = []
+    for item in reversed(turns):
+        size = len(item["text"])
+        if kept and size > budget:
+            break
+        kept.append(item)
+        budget -= size
+        if budget <= 0:
+            break
+    kept.reverse()
+    if len(kept) < len(turns):
+        kept.insert(0, {"role": "user",
+                        "content": "[... earlier conversation trimmed to fit duck.ai ...]"})
+    out.extend({"role": i["role"], "content": i["text"]} for i in kept)
+    return out
 
 
 class DuckBrowser:
@@ -577,7 +634,8 @@ class DuckBrowser:
         on_delta: Callable[[str], Awaitable[None]] | None = None,
         _retry: int = 0,
     ) -> str:
-        payload_messages = _to_duck_messages(messages)
+        payload_messages = _to_duck_messages(
+            trim_messages(messages, self.config.max_input_chars))
         async with self._lock:
             if not self._ready:
                 await self.start()
@@ -643,4 +701,5 @@ class DuckBrowser:
         text = "".join(collected)
         if not text:
             raise DuckError("ERR_EMPTY")
+        self.restricted_models.discard(model)
         return text
