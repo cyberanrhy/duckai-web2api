@@ -24,6 +24,7 @@ class Config:
     models_refresh_seconds: int = 1800
     minimize_window: bool = True
     max_input_chars: int = 12000
+    dump_requests: str = ""
 
     @classmethod
     def load(cls, path: str | os.PathLike | None = None) -> "Config":
@@ -56,6 +57,7 @@ class Config:
             cfg.headless = os.environ["DUCKAI_HEADLESS"].lower() not in ("0", "false", "no")
         if os.environ.get("DUCKAI_MINIMIZE_WINDOW"):
             cfg.minimize_window = os.environ["DUCKAI_MINIMIZE_WINDOW"].lower() not in ("0", "false", "no")
+        cfg.dump_requests = os.environ.get("DUCKAI_DUMP_REQUESTS", cfg.dump_requests)
         return cfg
 
     def as_dict(self) -> dict:

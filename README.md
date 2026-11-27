@@ -82,9 +82,17 @@ python run.py --port 9000 --proxy http://127.0.0.1:10809 --log-level DEBUG
 | `models_refresh_seconds` | `1800` | model list cache TTL |
 | `minimize_window` | `true` | minimise the automation window after start-up (it keeps working minimised) |
 | `max_input_chars` | `12000` | trim older turns / the system prompt to stay under duck.ai's input limit |
+| `dump_requests` | `""` | folder where incoming request bodies are written, for inspecting prompts |
+
+`dump_requests` also comes from `DUCKAI_DUMP_REQUESTS`:
+
+```bash
+DUCKAI_DUMP_REQUESTS=./dumps python run.py    # writes req-<time>-<chars>.json per request
+```
 
 Environment overrides: `DUCKAI_HOST`, `DUCKAI_PORT`, `DUCKAI_API_KEY`,
-`DUCKAI_PROXY`, `DUCKAI_COOKIES`, `DUCKAI_HEADLESS`, `DUCKAI_CONFIG`.
+`DUCKAI_PROXY`, `DUCKAI_COOKIES`, `DUCKAI_HEADLESS`, `DUCKAI_CONFIG`,
+`DUCKAI_MINIMIZE_WINDOW`, `DUCKAI_DUMP_REQUESTS`.
 
 ## Usage
 

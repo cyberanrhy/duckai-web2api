@@ -49,6 +49,17 @@ class DuckApi:
         self.browser = browser
         self.log = log
 
+    def _dump_request(self, body: dict, chars: int) -> None:
+        """Write the incoming request to the configured folder, for debugging prompts."""
+        try:
+            folder = Path(self.config.dump_requests)
+            folder.mkdir(parents=True, exist_ok=True)
+            name = f"req-{int(time.time() * 1000)}-{chars}.json"
+            (folder / name).write_text(json.dumps(body, ensure_ascii=False, indent=1), encoding="utf-8")
+            self.log.info("request dumped to %s", folder / name)
+        except Exception as exc:
+            self.log.warning("request dump failed: %s", exc)
+
     # -- auth --------------------------------------------------------------
     @web.middleware
     async def auth_middleware(self, request: web.Request, handler):
@@ -112,6 +123,8 @@ class DuckApi:
         prompt_chars = sum(_chars(m.get("content")) for m in messages)
         self.log.info("chat %s: %d messages, %d chars, stream=%s",
                       model, len(messages), prompt_chars, stream)
+        if self.config.dump_requests:
+            self._dump_request(body, prompt_chars)
 
         if not stream:
             try:
