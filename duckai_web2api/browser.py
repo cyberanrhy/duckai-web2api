@@ -355,7 +355,9 @@ def trim_messages(messages: Iterable[dict], limit: int) -> list[dict]:
     budget = limit
     if system:
         head = "\n\n".join(system)
-        cap = max(512, limit // 2)
+        # the system prompt carries the agent rules and tool list: keep it whole
+        # unless it alone would leave no room for the newest turn
+        cap = max(1024, limit - 1500)
         if len(head) > cap:
             head = head[:cap].rstrip() + "\n\n[... system prompt truncated to fit duck.ai ...]"
         out.append({"role": "system", "content": head})
@@ -373,7 +375,7 @@ def trim_messages(messages: Iterable[dict], limit: int) -> list[dict]:
     kept.reverse()
     if len(kept) < len(turns):
         kept.insert(0, {"role": "user",
-                        "content": "[... earlier conversation trimmed to fit duck.ai ...]"})
+                        "text": "[... earlier conversation trimmed to fit duck.ai ...]"})
     out.extend({"role": i["role"], "content": i["text"]} for i in kept)
     return out
 

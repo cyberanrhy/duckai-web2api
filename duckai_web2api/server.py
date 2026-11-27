@@ -36,6 +36,99 @@ def _chars(content) -> int:
     return 0
 
 
+TOOL_RULES = """# Tool calling
+
+You may call tools. To call one, reply with one JSON object and nothing else:
+{"tool": "<name>", "arguments": { ... }}
+
+Rules:
+- Use only the tools listed below.
+- "arguments" must match the tool's parameters.
+- No prose, no markdown fences, no comments around the JSON.
+- If no tool is needed, answer normally without any JSON.
+- After a tool result arrives, either call another tool or answer.
+
+Tools:
+"""
+
+
+def _type_of(schema: dict, depth: int = 0) -> str:
+    if not isinstance(schema, dict):
+        return "any"
+    kind = schema.get("type")
+    if isinstance(kind, list):
+        kind = "/".join(str(k) for k in kind)
+    if kind == "object" and depth < 2 and schema.get("properties"):
+        inner = ", ".join(f"{k}: {_type_of(v, depth + 1)}" for k, v in schema["properties"].items())
+        return "{" + inner + "}"
+    if kind == "array":
+        return f"{_type_of(schema.get('items') or {}, depth + 1)}[]"
+    return kind or "any"
+
+
+def compact_tools(tools: list, budget: int = 2200) -> str:
+    """Describe tools as short signatures so they fit duck.ai's input limit."""
+    lines: list[str] = []
+    used = 0
+    for tool in tools:
+        fn = tool.get("function") if isinstance(tool, dict) else None
+        fn = fn if isinstance(fn, dict) else tool
+        if not isinstance(fn, dict):
+            continue
+        name = fn.get("name")
+        if not name:
+            continue
+        desc = " ".join(str(fn.get("description") or "").split())
+        params = fn.get("parameters") if isinstance(fn.get("parameters"), dict) else {}
+        props = params.get("properties") if isinstance(params.get("properties"), dict) else {}
+        required = set(params.get("required") or [])
+        sig = ", ".join(f"{k}{'*' if k in required else ''}: {_type_of(v)}" for k, v in props.items())
+        line = f"- {name}({sig})"
+        room = budget - used - len(line) - 3
+        if room <= 20:
+            break
+        line += f": {desc[:room]}" if desc else ""
+        lines.append(line)
+        used += len(line) + 1
+    return "\n".join(lines)
+
+
+def with_tool_prompt(messages: list, tools: list) -> list:
+    spec = compact_tools(tools)
+    if not spec:
+        return messages
+    hint = {"role": "system", "content": TOOL_RULES + spec}
+    return list(messages) + [hint]
+
+
+def parse_tool_call(text: str) -> dict | None:
+    """Recognise a tool call the model wrote as plain JSON."""
+    s = text.strip()
+    if s.startswith("```"):
+        s = s[3:]
+        if s[:4].lower() == "json":
+            s = s[4:]
+        s = s.strip()
+        if s.endswith("```"):
+            s = s[:-3].strip()
+    if not s.startswith("{"):
+        return None
+    try:
+        obj = json.loads(s)
+    except Exception:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    fn = obj.get("function") if isinstance(obj.get("function"), dict) else {}
+    name = obj.get("tool") or obj.get("name") or fn.get("name")
+    args = obj.get("arguments") or obj.get("args") or obj.get("parameters") or fn.get("arguments") or {}
+    if not isinstance(name, str) or not name.strip():
+        return None
+    if not isinstance(args, dict):
+        return None
+    return {"name": name.strip(), "arguments": args}
+
+
 def _error(status: int, message: str, code: str, err_type: str = "proxy_error") -> web.Response:
     return web.json_response(
         {"error": {"message": message, "type": err_type, "code": code}},
@@ -48,6 +141,35 @@ class DuckApi:
         self.config = config
         self.browser = browser
         self.log = log
+
+    def _tool_call_payload(self, completion_id: str, created: int, model: str,
+                           call: dict, messages: list) -> dict:
+        args = json.dumps(call["arguments"], ensure_ascii=False)
+        prompt_tokens = sum(_estimate_tokens(str(m.get("content") or "")) for m in messages)
+        return {
+            "id": completion_id,
+            "object": "chat.completion",
+            "created": created,
+            "model": model,
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": f"call_{uuid.uuid4().hex[:24]}",
+                        "type": "function",
+                        "function": {"name": call["name"], "arguments": args},
+                    }],
+                },
+                "finish_reason": "tool_calls",
+            }],
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": _estimate_tokens(args),
+                "total_tokens": prompt_tokens + _estimate_tokens(args),
+            },
+        }
 
     def _dump_request(self, body: dict, chars: int) -> None:
         """Write the incoming request to the configured folder, for debugging prompts."""
@@ -120,9 +242,14 @@ class DuckApi:
         stream = bool(body.get("stream"))
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         created = _now()
+        tools = body.get("tools")
+        if not (self.config.tool_emulation and isinstance(tools, list) and tools):
+            tools = None
+        if tools:
+            messages = with_tool_prompt(messages, tools)
         prompt_chars = sum(_chars(m.get("content")) for m in messages)
-        self.log.info("chat %s: %d messages, %d chars, stream=%s",
-                      model, len(messages), prompt_chars, stream)
+        self.log.info("chat %s: %d messages, %d chars, stream=%s, tools=%d",
+                      model, len(messages), prompt_chars, stream, len(tools or []))
         if self.config.dump_requests:
             self._dump_request(body, prompt_chars)
 
@@ -131,6 +258,11 @@ class DuckApi:
                 text = await self.browser.chat(model, messages)
             except DuckError as exc:
                 return _error(exc.status, str(exc), exc.code)
+            call = parse_tool_call(text) if tools else None
+            if call:
+                self.log.info("emulated tool call: %s", call["name"])
+                return web.json_response(self._tool_call_payload(
+                    completion_id, created, model, call, messages))
             prompt_tokens = sum(_estimate_tokens(str(m.get("content") or "")) for m in messages)
             return web.json_response({
                 "id": completion_id,
@@ -168,17 +300,58 @@ class DuckApi:
             return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode()
 
         first = True
-        try:
-            async def on_delta(text: str) -> None:
-                nonlocal first
-                delta = {"content": text}
-                if first:
-                    delta = {"role": "assistant", "content": text}
-                    first = False
-                await response.write(chunk(delta))
+        held = ""
+        decided = not tools
+        got_call = False
 
-            await self.browser.chat(model, messages, on_delta=on_delta)
-            await response.write(chunk({}, "stop"))
+        async def emit_text(text: str) -> None:
+            nonlocal first
+            delta = {"content": text}
+            if first:
+                delta = {"role": "assistant", "content": text}
+                first = False
+            await response.write(chunk(delta))
+
+        try:
+            if tools:
+                async def on_delta(text: str) -> None:
+                    nonlocal held, decided
+                    if decided:
+                        await emit_text(text)
+                        return
+                    held += text
+                    stripped = held.lstrip()
+                    if not stripped or stripped.startswith("{"):
+                        return  # might still become a tool call, keep it back
+                    decided = True
+                    pending, held = held, ""
+                    await emit_text(pending)
+
+                result = await self.browser.chat(model, messages, on_delta=on_delta)
+                call = None if decided else parse_tool_call(held)
+                if call:
+                    got_call = True
+                    self.log.info("emulated tool call: %s", call["name"])
+                    await response.write(chunk({
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": f"call_{uuid.uuid4().hex[:24]}",
+                            "type": "function",
+                            "function": {
+                                "name": call["name"],
+                                "arguments": json.dumps(call["arguments"], ensure_ascii=False),
+                            },
+                        }],
+                    }))
+                    await response.write(chunk({}, "tool_calls"))
+                elif held:
+                    await emit_text(held)
+                    await response.write(chunk({}, "stop"))
+                else:
+                    await response.write(chunk({}, "stop"))
+            else:
+                await self.browser.chat(model, messages, on_delta=emit_text)
+                await response.write(chunk({}, "stop"))
             await response.write(b"data: [DONE]\n\n")
         except DuckError as exc:
             err = {"error": {"message": str(exc), "type": "proxy_error", "code": exc.code}}

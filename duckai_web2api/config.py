@@ -25,6 +25,7 @@ class Config:
     minimize_window: bool = True
     max_input_chars: int = 12000
     dump_requests: str = ""
+    tool_emulation: bool = True
 
     @classmethod
     def load(cls, path: str | os.PathLike | None = None) -> "Config":

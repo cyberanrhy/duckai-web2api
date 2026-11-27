@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from duckai_web2api.browser import _to_duck_messages, load_netscape_cookies, trim_messages
 from duckai_web2api.models import ALIASES, STATIC_MODELS, resolve
+from duckai_web2api.server import compact_tools, parse_tool_call
 
 
 class TestMessages(unittest.TestCase):
@@ -84,6 +85,48 @@ class TestModels(unittest.TestCase):
     def test_case_insensitive(self):
         known = {m["id"] for m in STATIC_MODELS}
         self.assertEqual(resolve("GPT-6-LUNA", known), "gpt-6-luna")
+
+
+class TestToolEmulation(unittest.TestCase):
+    TOOLS = [
+        {"type": "function", "function": {
+            "name": "read", "description": "Read a file",
+            "parameters": {"type": "object", "properties": {"path": {"type": "string"}},
+                           "required": ["path"]}}},
+        {"type": "function", "function": {
+            "name": "bash", "description": "Run a command",
+            "parameters": {"type": "object",
+                           "properties": {"command": {"type": "string"}, "timeout": {"type": "number"}},
+                           "required": ["command"]}}},
+    ]
+
+    def test_compact_marks_required_arguments(self):
+        spec = compact_tools(self.TOOLS)
+        self.assertIn("read(path*: string)", spec)
+        self.assertIn("bash(command*: string, timeout: number)", spec)
+
+    def test_compact_respects_budget(self):
+        tools = [{"type": "function", "function": {
+            "name": f"t{i}", "description": "x" * 500,
+            "parameters": {"type": "object", "properties": {}}}} for i in range(20)]
+        self.assertLessEqual(len(compact_tools(tools, budget=500)), 520)
+
+    def test_parses_plain_json_call(self):
+        self.assertEqual(parse_tool_call('{"tool":"read","arguments":{"path":"a.txt"}}'),
+                         {"name": "read", "arguments": {"path": "a.txt"}})
+
+    def test_parses_fenced_call(self):
+        text = '```json\n{"name":"bash","arguments":{"command":"dir"}}\n```'
+        self.assertEqual(parse_tool_call(text)["name"], "bash")
+
+    def test_ignores_answer_with_inline_json(self):
+        self.assertIsNone(parse_tool_call('Here is data: {"tool":"read"}'))
+
+    def test_ignores_prose(self):
+        self.assertIsNone(parse_tool_call("Обычный ответ без вызова."))
+
+    def test_ignores_broken_json(self):
+        self.assertIsNone(parse_tool_call('{"tool": "read", '))
 
 
 class TestCookies(unittest.TestCase):

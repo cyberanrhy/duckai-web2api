@@ -83,6 +83,7 @@ python run.py --port 9000 --proxy http://127.0.0.1:10809 --log-level DEBUG
 | `minimize_window` | `true` | minimise the automation window after start-up (it keeps working minimised) |
 | `max_input_chars` | `12000` | trim older turns / the system prompt to stay under duck.ai's input limit |
 | `dump_requests` | `""` | folder where incoming request bodies are written, for inspecting prompts |
+| `tool_emulation` | `true` | turn text `{"tool": ...}` answers into real `tool_calls` when the client sends `tools` |
 
 `dump_requests` also comes from `DUCKAI_DUMP_REQUESTS`:
 
@@ -245,6 +246,17 @@ opencode run --agent duck "Explain QUIC in one sentence"
 `capabilities.tools: false` makes OpenCode stop sending tool definitions, so the
 model never pretends to call them. Requests bigger than `max_input_chars` are
 trimmed: the head of the system prompt plus the newest turns are kept.
+
+### Tool calling (emulated)
+
+Duck.ai has no function-calling API, so the proxy emulates it: tool schemas are
+compacted into the system prompt, the model answers with
+`{"tool": "...", "arguments": {...}}`, and the proxy turns that into a real
+OpenAI `tool_calls` response. Set `"tool_emulation": false` to switch it off.
+
+With tools enabled, keep `capabilities.tools: true` in the OpenCode model entry
+and allow the actions you want in the agent file. Details and limits:
+[docs/tool-calling.md](docs/tool-calling.md).
 
 ### Prompt budget
 
