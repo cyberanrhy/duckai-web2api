@@ -104,8 +104,19 @@ JS_SETUP = r"""
     const st = await fetch('/duckchat/v1/status', {headers: {'x-vqd-accept': '1'}, cache: 'no-store'});
     const b64 = st.headers.get('x-vqd-hash-1');
     if (!b64) throw new Error('no x-vqd-hash-1 header (status ' + st.status + ')');
-    const obj = await eval(atob(b64));
-    return btoa(JSON.stringify(obj));
+    const decoded = atob(b64);
+    // duck.ai ships the challenge as source code, not as data: an async function
+    // that fingerprints the browser and returns {server_hashes, client_hashes,
+    // signals, meta}. It used to be plain JSON, so older builds still work.
+    let value;
+    try {
+      value = eval(decoded);
+      if (value && typeof value.then === 'function') value = await value;
+    } catch (e) {
+      value = decoded;
+    }
+    if (typeof value === 'string') return btoa(value);
+    return btoa(JSON.stringify(value));
   };
   return true;
 }
@@ -120,7 +131,8 @@ async (opts) => {
   if (bridge.running) { push('error', {code: 'BUSY'}); return; }
   bridge.running = true;
   try {
-    const hash = await window.__duckSolve();
+    const hash = (opts.capturedHeaders && opts.capturedHeaders['x-vqd-hash-1'])
+      || await window.__duckSolve();
     const body = {
       model: opts.model,
       messages: opts.messages,
@@ -712,6 +724,11 @@ class DuckBrowser:
             self.log.warning("page left duck.ai (%s), navigating back", self._page.url)
             await self._load_home(self._page)
         return self._page
+
+    async def eval_js(self, expr: str):
+        """Evaluate a JavaScript expression in the automation page (diagnostics)."""
+        page = await self._ensure_page()
+        return await page.evaluate(expr)
 
     def _on_context_close(self, *_: object) -> None:
         """The window was closed (by the user or a crash): forget the session.

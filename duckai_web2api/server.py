@@ -36,12 +36,13 @@ def _chars(content) -> int:
     return 0
 
 
-TOOL_RULES = """You are an assistant with tools. To call a tool, reply with ONLY this JSON and nothing else:
+TOOL_RULES = """[Tool protocol — the runtime around this chat executes the call you write.]
 
-{"tool": "<name>", "arguments": { ... }}
+You are the model side of a tool protocol. The runtime exposes:
 
-Available tools:
 """
+
+
 
 
 def _type_of(schema: dict, depth: int = 0) -> str:
@@ -458,6 +459,15 @@ class DuckApi:
         """Restore the browser window so a human can solve a captcha."""
         return web.json_response({"status": "ok", "shown": self.browser.show_window()})
 
+    async def admin_eval(self, request: web.Request) -> web.Response:
+        """Temporary diagnostic hook: evaluate JS in the automation page."""
+        expr = await request.text()
+        try:
+            value = await self.browser.eval_js(expr)
+        except Exception as exc:
+            return _error(500, f"eval failed: {exc}", "eval_failed")
+        return web.json_response({"status": "ok", "value": value})
+
     async def admin_reload(self, request: web.Request) -> web.Response:
         """Drop the browser session: new page, new signing key, re-imported cookies."""
         try:
@@ -475,6 +485,7 @@ class DuckApi:
         app.router.add_post("/v1/chat/completions", self.chat_completions)
         app.router.add_post("/v1/completions", self.completions)
         app.router.add_post("/admin/reload", self.admin_reload)
+        app.router.add_post("/admin/eval", self.admin_eval)
         app.router.add_get("/admin/reload", self.admin_reload)
         app.router.add_post("/admin/show", self.admin_show)
         app.router.add_get("/admin/show", self.admin_show)
