@@ -316,6 +316,115 @@ def _window_title(hwnd: int) -> str:
         return ""
 
 
+def _is_window(hwnd: int | None) -> bool:
+    if not hwnd:
+        return False
+    try:
+        import ctypes
+
+        return bool(ctypes.WinDLL("user32", use_last_error=True).IsWindow(hwnd))
+    except Exception:
+        return False
+
+
+# The tab title changes all the time ("DuckDuckGo AI Chat", "Quick chat start",
+# "Basic chat note"), so windows are identified by class and owning process.
+_CHROMIUM_WINDOW_CLASSES = ("Chrome_WidgetWin_0", "Chrome_WidgetWin_1")
+_BROWSER_IMAGES = ("msedge.exe", "chrome.exe", "brave.exe", "thorium.exe",
+                   "vivaldi.exe", "opera.exe")
+
+
+def _window_class(hwnd: int) -> str:
+    try:
+        import ctypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        buf = ctypes.create_unicode_buffer(256)
+        if user32.GetClassNameW(hwnd, buf, 256) <= 0:
+            return ""
+        return buf.value
+    except Exception:
+        return ""
+
+
+def _window_pid(hwnd: int) -> int:
+    try:
+        import ctypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        pid = ctypes.c_ulong()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return int(pid.value)
+    except Exception:
+        return 0
+
+
+def _process_image(pid: int) -> str:
+    """Full path of the executable behind a pid, or "" if it is gone."""
+    if not pid:
+        return ""
+    try:
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return ""
+        try:
+            size = ctypes.c_ulong(1024)
+            buf = ctypes.create_unicode_buffer(1024)
+            if kernel32.QueryFullProcessImageNameW(handle, 0, buf,
+                                                   ctypes.byref(size)):
+                return buf.value
+            return ""
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return ""
+
+
+def _window_image(hwnd: int) -> str:
+    import os
+
+    return os.path.basename(_process_image(_window_pid(hwnd))).lower()
+
+
+def _is_browser_window(hwnd: int) -> bool:
+    """True for a visible Chromium window, i.e. a candidate automation window."""
+    try:
+        import ctypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        if not user32.IsWindowVisible(hwnd):
+            return False
+    except Exception:
+        return False
+    if _window_class(hwnd) not in _CHROMIUM_WINDOW_CLASSES:
+        return False
+    if not _is_main_sized(hwnd):
+        return False
+    return _window_image(hwnd) in _BROWSER_IMAGES
+
+
+def _is_main_sized(hwnd: int) -> bool:
+    """Skip Chromium popups (a translate bubble is 160x28), keep real windows."""
+    try:
+        import ctypes
+
+        class RECT(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                        ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        rect = RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return False
+        return (rect.right - rect.left) >= 400 and (rect.bottom - rect.top) >= 300
+    except Exception:
+        return True
+
+
 def _minimize_window(hwnd: int) -> bool:
     try:
         import ctypes
@@ -416,6 +525,7 @@ class DuckBrowser:
         self.restricted_models: set[str] = set()
         self._cookies_mtime: float = 0.0
         self._persistent = False
+        self._hwnd: int | None = None
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
@@ -452,6 +562,7 @@ class DuckBrowser:
                 viewport={"width": 1280, "height": 900},
             )
             self._persistent = False
+        self._context.on("close", self._on_context_close)
         if self.config.cookies_file:
             cookies = load_netscape_cookies(self.config.cookies_file)
             if cookies:
@@ -471,6 +582,25 @@ class DuckBrowser:
         if self.config.minimize_window and not self.config.headless:
             await self._minimize_own_window(before)
 
+    def _own_image(self) -> str:
+        """Executable of the browser we launched, e.g. ``msedge.exe``."""
+        channel = (self.config.browser_channel or "").lower()
+        return {
+            "msedge": "msedge.exe",
+            "chrome": "chrome.exe",
+            "brave": "brave.exe",
+            "opera": "opera.exe",
+            "vivaldi": "vivaldi.exe",
+            "thorium": "thorium.exe",
+        }.get(channel, "")
+
+    def _is_own_window(self, hwnd: int) -> bool:
+        """Our automation window, not some other Chromium browser the user has open."""
+        if not _is_browser_window(hwnd):
+            return False
+        want = self._own_image()
+        return not want or _window_image(hwnd) == want
+
     async def _minimize_own_window(self, before: list[int]) -> bool:
         """Minimise the window we just opened, so it does not clutter the taskbar.
 
@@ -481,7 +611,8 @@ class DuckBrowser:
         for hwnd in _enum_windows():
             if hwnd in before:
                 continue
-            if "duck.ai" in _window_title(hwnd).lower() and _minimize_window(hwnd):
+            if self._is_own_window(hwnd) and _minimize_window(hwnd):
+                self._hwnd = hwnd
                 self.log.info("browser window minimised")
                 return True
         self.log.warning("could not find the browser window to minimise")
@@ -532,6 +663,7 @@ class DuckBrowser:
         self._context = None
         self._browser = None
         self._pw = None
+        self._hwnd = None
         self._ready = False
 
     async def _load_home(self, page: Page) -> None:
@@ -566,7 +698,14 @@ class DuckBrowser:
             await self._restart()
         assert self._context is not None
         if self._page is None or self._page.is_closed():
-            self._page = await self._context.new_page()
+            try:
+                self._page = await self._context.new_page()
+            except Exception:
+                # the window went away between the check and the call
+                self.log.warning("could not open a page, restarting the browser")
+                await self._restart()
+                assert self._context is not None
+                self._page = await self._context.new_page()
             await self._page.expose_function("__duckEmit", self._on_emit)
             await self._load_home(self._page)
         elif not (self._page.url or "").startswith(ORIGIN):
@@ -574,16 +713,34 @@ class DuckBrowser:
             await self._load_home(self._page)
         return self._page
 
+    def _on_context_close(self, *_: object) -> None:
+        """The window was closed (by the user or a crash): forget the session.
+
+        Without this the proxy kept a dead context and answered 500 on the next
+        request instead of relaunching the browser.
+        """
+        self.log.warning("browser window closed, the next request will relaunch it")
+        self._context = None
+        self._page = None
+        self._hwnd = None
+        self._ready = False
+
     async def _restart(self) -> None:
         await self.stop()
         await self.start()
 
     def show_window(self) -> bool:
         """Bring the automation window back, so a captcha can be solved by hand."""
-        for hwnd in _enum_windows():
-            if "duck.ai" in _window_title(hwnd).lower() and _restore_window(hwnd):
+        handles = []
+        if _is_window(self._hwnd):
+            handles.append(self._hwnd)
+        handles.extend(h for h in _enum_windows() if h not in handles)
+        for hwnd in handles:
+            if self._is_own_window(hwnd) and _restore_window(hwnd):
+                self._hwnd = hwnd
                 self.log.info("browser window restored for manual captcha")
                 return True
+        self.log.warning("could not find the browser window to restore")
         return False
 
     def _browser_alive(self) -> bool:
